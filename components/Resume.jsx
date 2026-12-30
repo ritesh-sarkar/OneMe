@@ -22,6 +22,10 @@ import { useProfile } from "@/context/ProfileContext";
 import { useToast } from "@/context/ToastContext";
 import { CredentialImageField } from "@/components/CredentialImageField";
 import { uploadCredentialImage } from "@/libs/client-upload";
+import {
+  isAuthenticatedCloudinaryResumeUrl,
+  isPdfResumeFormat,
+} from "@/libs/resume-delivery";
 
 const RESUME_TABS = [
   {
@@ -251,6 +255,13 @@ export default function ResumePage() {
 
     setResumeUploading(true);
     try {
+      const fileHeader = new TextDecoder().decode(
+        await file.slice(0, 1024).arrayBuffer(),
+      );
+      if (!fileHeader.includes("%PDF-")) {
+        throw new Error("The selected file does not appear to be a valid PDF.");
+      }
+
       const signatureResponse = await fetch("/api/uploads/signature", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -273,19 +284,51 @@ export default function ResumePage() {
         `https://api.cloudinary.com/v1_1/${encodeURIComponent(signature.cloudName)}/${signature.resourceType}/upload`,
         { method: "POST", body: formData },
       );
-      const result = await uploadResponse.json();
-      const uploadedUrl = new URL(result.secure_url || "");
+      let result;
+      try {
+        result = await uploadResponse.json();
+      } catch {
+        throw new Error("The file provider returned an unreadable upload response.");
+      }
+      if (!uploadResponse.ok) {
+        const providerMessage = typeof result.error?.message === "string"
+          ? result.error.message.slice(0, 240)
+          : "";
+        throw new Error(providerMessage || "The file provider could not upload the resume.");
+      }
+
+      let uploadedUrl;
+      try {
+        uploadedUrl = new URL(result.secure_url || "");
+      } catch {
+        throw new Error("The file provider returned an invalid resume URL.");
+      }
+
       const expectedFolder = `oneme/${profile.id}/resume/`;
+      const expectedPublicId = signature.params.public_id;
+      const expectedAssetName = expectedPublicId?.slice(expectedFolder.length) || "";
+      const validationFailures = [];
+      if (signature.resourceType !== "raw" || result.resource_type !== "raw") {
+        validationFailures.push("raw resource type");
+      }
+      if (result.type !== "authenticated") {
+        validationFailures.push("authenticated access");
+      }
+      if (!isPdfResumeFormat(result.format)) {
+        validationFailures.push("PDF format");
+      }
       if (
-        !uploadResponse.ok ||
-        uploadedUrl.protocol !== "https:" ||
-        uploadedUrl.hostname !== "res.cloudinary.com" ||
-        signature.resourceType !== "raw" ||
-        !uploadedUrl.pathname.includes("/raw/authenticated/upload/") ||
-        !result.public_id?.startsWith(expectedFolder) ||
-        !/^[a-f0-9]{32}\.pdf$/i.test(result.public_id.slice(expectedFolder.length))
+        !expectedPublicId?.startsWith(expectedFolder) ||
+        !/^[a-f0-9]{32}\.pdf$/i.test(expectedAssetName) ||
+        result.public_id !== expectedPublicId
       ) {
-        throw new Error("The file provider rejected the resume.");
+        validationFailures.push("account-owned asset ID");
+      }
+      if (!isAuthenticatedCloudinaryResumeUrl(uploadedUrl, signature.cloudName, expectedPublicId)) {
+        validationFailures.push("authenticated Cloudinary delivery URL");
+      }
+      if (validationFailures.length) {
+        throw new Error(`Resume upload validation failed: ${validationFailures.join(", ")}. Please try again or contact support.`);
       }
 
       updateResume({
