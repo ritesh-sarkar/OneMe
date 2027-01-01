@@ -1,3 +1,4 @@
+import { headers } from "next/headers";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -40,7 +41,10 @@ export const metadata = {
   },
 };
 
-export default function RootLayout({ children }) {
+export default async function RootLayout({ children }) {
+  // Reading request headers opts the layout into dynamic rendering so Next.js
+  // injects the per-request CSP nonce from proxy.js onto framework scripts.
+  await headers();
   return (
     <html
       suppressHydrationWarning

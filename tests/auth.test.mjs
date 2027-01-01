@@ -50,6 +50,15 @@ import {
 } from '../libs/resume-delivery.js';
 import { normalizeMongoUri } from '../libs/db.js';
 import {
+  escapeHtml,
+  sanitizeSignatureUrl,
+  getSignatureFields,
+  buildSignatureHtml,
+  DEFAULT_SIGNATURE_AVATAR,
+} from '../libs/signature-html.js';
+import { validateCsrfRequest, isCsrfExemptPath } from '../libs/csrf.js';
+import { sanitizeCspUri, extractSanitizedCspReports } from '../libs/csp-report.js';
+import {
   AUTH_RATE_LIMIT,
   getLoginErrorMessage,
   getLoginRateLimitPolicies,
@@ -1145,4 +1154,227 @@ test('public profile payload omits content from sections hidden in the page buil
 
 test('discovery search terms escape regular-expression syntax', () => {
   assert.equal(escapeSearchTerm('.*[name]'), '\\.\\*\\[name\\]');
+});
+
+test('email signature helpers escape HTML payloads and block unsafe URL schemes', () => {
+  assert.equal(
+    escapeHtml('<svg/onload="alert(1)"> & \'x\''),
+    '&lt;svg/onload=&quot;alert(1)&quot;&gt; &amp; &#39;x&#39;',
+  );
+  assert.equal(sanitizeSignatureUrl('javascript:alert(1)', 'fallback'), 'fallback');
+  assert.equal(sanitizeSignatureUrl('data:text/html,<script>alert(1)</script>', 'fallback'), 'fallback');
+  assert.equal(sanitizeSignatureUrl('//evil.example/avatar.png', 'fallback'), 'fallback');
+  assert.equal(sanitizeSignatureUrl('https://evil.example/a\nb', 'fallback'), 'fallback');
+  assert.equal(
+    sanitizeSignatureUrl('https://res.cloudinary.com/demo/image/upload/avatar.png', 'fallback'),
+    'https://res.cloudinary.com/demo/image/upload/avatar.png',
+  );
+
+  const maliciousProfile = {
+    name: '"><img src=x onerror=alert(1)>',
+    title: 'Dev <script>alert(2)</script>',
+    location: 'Dhaka\'s Hub',
+    email: 'a@b.com" onmouseover="alert(3)',
+    phone: '+880 & <123>',
+    avatar: 'javascript:alert(4)',
+  };
+  const fields = getSignatureFields(maliciousProfile, 'javascript:alert(5)');
+  assert.equal(fields.avatar, DEFAULT_SIGNATURE_AVATAR);
+  assert.equal(fields.pageUrl, '');
+
+  const html = buildSignatureHtml(maliciousProfile, 'https://oneme.app/@alice?x="><script>');
+  assert.equal(html.includes('<img src=x'), false);
+  assert.equal(html.includes('<script>'), false);
+  assert.equal(html.includes('javascript:'), false);
+  assert.match(html, /&quot;&gt;&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.match(html, /Dev &lt;script&gt;alert\(2\)&lt;\/script&gt;/);
+  assert.match(html, /Dhaka&#39;s Hub/);
+});
+
+test('self-hosted production client IP extraction fails closed and ignores spoofed leftmost hops', () => {
+  const previous = {
+    nodeEnv: process.env.NODE_ENV,
+    vercel: process.env.VERCEL,
+    header: process.env.TRUSTED_PROXY_IP_HEADER,
+    hops: process.env.TRUSTED_PROXY_HOPS,
+  };
+  process.env.NODE_ENV = 'production';
+  delete process.env.VERCEL;
+  delete process.env.TRUSTED_PROXY_IP_HEADER;
+  delete process.env.TRUSTED_PROXY_HOPS;
+
+  try {
+    // Unconfigured self-hosted prod must fail closed even if proxy headers are sent
+    assert.equal(getTrustedClientIp(new Request('https://oneme.app', {
+      headers: { 'x-forwarded-for': '198.51.100.10', 'x-real-ip': '198.51.100.11' },
+    })), null);
+
+    // Non-allowlisted header name must fail closed
+    process.env.TRUSTED_PROXY_IP_HEADER = 'x-custom-spoof';
+    assert.equal(getTrustedClientIp(new Request('https://oneme.app', {
+      headers: { 'x-custom-spoof': '198.51.100.10' },
+    })), null);
+
+    // Configured x-forwarded-for selects from the right (trusted proxy hop)
+    process.env.TRUSTED_PROXY_IP_HEADER = 'x-forwarded-for';
+    process.env.TRUSTED_PROXY_HOPS = '1';
+    assert.equal(getTrustedClientIp(new Request('https://oneme.app', {
+      headers: { 'x-forwarded-for': '1.2.3.4, 203.0.113.9' },
+    })), '203.0.113.9');
+
+    // Multi-hop proxy (e.g. CDN + LB) picks the hop appended before internal proxy
+    process.env.TRUSTED_PROXY_HOPS = '2';
+    assert.equal(getTrustedClientIp(new Request('https://oneme.app', {
+      headers: { 'x-forwarded-for': '1.2.3.4, 198.51.100.22, 10.0.0.5' },
+    })), '198.51.100.22');
+    assert.equal(getTrustedClientIp(new Request('https://oneme.app', {
+      headers: { 'x-forwarded-for': '198.51.100.22' },
+    })), null);
+
+    // Invalid hop config or malformed IP must fail closed
+    process.env.TRUSTED_PROXY_HOPS = '0';
+    assert.equal(getTrustedClientIp(new Request('https://oneme.app', {
+      headers: { 'x-forwarded-for': '198.51.100.22' },
+    })), null);
+    process.env.TRUSTED_PROXY_HOPS = '1';
+    assert.equal(getTrustedClientIp(new Request('https://oneme.app', {
+      headers: { 'x-forwarded-for': 'not-an-ip' },
+    })), null);
+
+    // Single-value header validates IPv6 and normalizes IPv4-mapped IPv6, rejects lists
+    process.env.TRUSTED_PROXY_IP_HEADER = 'cf-connecting-ip';
+    delete process.env.TRUSTED_PROXY_HOPS;
+    assert.equal(getTrustedClientIp(new Request('https://oneme.app', {
+      headers: { 'cf-connecting-ip': '::ffff:203.0.113.45' },
+    })), '203.0.113.45');
+    assert.equal(getTrustedClientIp(new Request('https://oneme.app', {
+      headers: { 'cf-connecting-ip': '2001:db8::1' },
+    })), '2001:db8::1');
+    assert.equal(getTrustedClientIp(new Request('https://oneme.app', {
+      headers: { 'cf-connecting-ip': '1.2.3.4, 203.0.113.45' },
+    })), null);
+
+    // Vercel mode also rejects malformed IP values
+    process.env.VERCEL = '1';
+    assert.equal(getTrustedClientIp(new Request('https://oneme.app', {
+      headers: { 'x-vercel-forwarded-for': 'bad-value' },
+    })), null);
+  } finally {
+    if (previous.nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previous.nodeEnv;
+    if (previous.vercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previous.vercel;
+    if (previous.header === undefined) delete process.env.TRUSTED_PROXY_IP_HEADER;
+    else process.env.TRUSTED_PROXY_IP_HEADER = previous.header;
+    if (previous.hops === undefined) delete process.env.TRUSTED_PROXY_HOPS;
+    else process.env.TRUSTED_PROXY_HOPS = previous.hops;
+  }
+});
+
+test('CSRF validation protects mutating API routes while preserving auth and same-origin requests', () => {
+  assert.equal(isCsrfExemptPath('/api/auth/callback/google'), true);
+  assert.equal(isCsrfExemptPath('/api/csp-report'), true);
+  assert.equal(isCsrfExemptPath('/api/profile'), false);
+
+  assert.deepEqual(validateCsrfRequest(new Request('https://oneme.app/api/profile', {
+    method: 'GET',
+    headers: { origin: 'https://evil.example' },
+  })), { ok: true });
+
+  assert.deepEqual(validateCsrfRequest(new Request('https://oneme.app/api/auth/signin', {
+    method: 'POST',
+    headers: { origin: 'https://accounts.google.com', 'sec-fetch-site': 'cross-site' },
+  })), { ok: true });
+
+  assert.deepEqual(validateCsrfRequest(new Request('https://oneme.app/api/profile', {
+    method: 'PUT',
+    headers: { origin: 'https://oneme.app', 'sec-fetch-site': 'same-origin' },
+  })), { ok: true });
+
+  assert.deepEqual(validateCsrfRequest(new Request('https://oneme.app/api/profile', {
+    method: 'PUT',
+    headers: { origin: 'https://evil.example' },
+  })), { ok: false, reason: 'invalid_origin', status: 403 });
+
+  assert.deepEqual(validateCsrfRequest(new Request('https://oneme.app/api/profile', {
+    method: 'PUT',
+    headers: { origin: 'null' },
+  })), { ok: false, reason: 'invalid_origin', status: 403 });
+
+  assert.deepEqual(validateCsrfRequest(new Request('https://oneme.app/api/profile', {
+    method: 'POST',
+    headers: { 'sec-fetch-site': 'cross-site' },
+  })), { ok: false, reason: 'cross_site_fetch_metadata', status: 403 });
+
+  assert.deepEqual(validateCsrfRequest(new Request('https://oneme.app/api/connections', {
+    method: 'DELETE',
+    headers: { referer: 'https://evil.example/page' },
+  })), { ok: false, reason: 'invalid_referer', status: 403 });
+
+  // Simple HTML form Content-Types are rejected on mutating custom API routes
+  assert.deepEqual(validateCsrfRequest(new Request('https://oneme.app/api/profile', {
+    method: 'POST',
+    headers: {
+      origin: 'https://oneme.app',
+      'content-type': 'application/x-www-form-urlencoded',
+    },
+  })), { ok: false, reason: 'disallowed_content_type', status: 415 });
+
+  // Cookie-authenticated mutating request without Origin/Referer/Sec-Fetch-Site is blocked
+  assert.deepEqual(validateCsrfRequest(new Request('https://oneme.app/api/profile', {
+    method: 'PUT',
+    headers: {
+      cookie: '__Secure-next-auth.session-token=opaque-test-token',
+      'content-type': 'application/json',
+    },
+  })), { ok: false, reason: 'missing_origin_context', status: 403 });
+
+  // Cookie-authenticated mutating request WITH Sec-Fetch-Site: same-origin succeeds
+  assert.deepEqual(validateCsrfRequest(new Request('https://oneme.app/api/profile', {
+    method: 'PUT',
+    headers: {
+      cookie: '__Secure-next-auth.session-token=opaque-test-token',
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json',
+    },
+  })), { ok: true });
+
+  // Non-browser client without cookie and without Origin/Referer/Sec-Fetch-Site is permitted
+  assert.deepEqual(validateCsrfRequest(new Request('https://oneme.app/api/profile', {
+    method: 'PUT',
+  })), { ok: true });
+});
+
+test('CSP report sanitizer strips tokens and queries and bounds batch size', () => {
+  assert.equal(sanitizeCspUri('https://oneme.app/verify-email?token=secret123#frag'), 'https://oneme.app/verify-email');
+  assert.equal(sanitizeCspUri('inline'), 'inline');
+  assert.equal(sanitizeCspUri('data:text/html,secret'), 'data:');
+
+  const legacy = extractSanitizedCspReports({
+    'csp-report': {
+      disposition: 'report',
+      'effective-directive': 'script-src-elem',
+      'document-uri': 'https://oneme.app/verify-email?token=abc',
+      'blocked-uri': 'https://evil.example/x.js?k=v',
+      'source-file': 'https://oneme.app/app.js?t=1',
+      'line-number': 12,
+    },
+  });
+  assert.deepEqual(legacy, [{
+    disposition: 'report',
+    directive: 'script-src-elem',
+    documentPath: 'https://oneme.app/verify-email',
+    blockedUri: 'https://evil.example/x.js',
+    sourceFile: 'https://oneme.app/app.js',
+    lineNumber: 12,
+  }]);
+
+  const batched = extractSanitizedCspReports(
+    Array.from({ length: 10 }, () => ({
+      type: 'csp-violation',
+      body: { effectiveDirective: 'style-src-elem', blockedURL: 'inline' },
+    })),
+  );
+  assert.equal(batched.length, 5);
+  assert.deepEqual(extractSanitizedCspReports('bad'), []);
 });

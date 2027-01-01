@@ -10,6 +10,9 @@
 !.yarn/releases
 !.yarn/versions
 
+#report files
+/report/
+
 # testing
 /coverage
 

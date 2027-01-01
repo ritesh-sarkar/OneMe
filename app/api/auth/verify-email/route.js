@@ -5,7 +5,7 @@ import { connectToDatabase } from '@/libs/db';
 import { AuthToken } from '@/libs/models/AuthToken';
 import { User } from '@/libs/models/User';
 import { hashAuthToken } from '@/libs/auth-tokens';
-import { consumeRateLimits } from '@/libs/rate-limit';
+import { consumeRateLimits, getTrustedClientIp } from '@/libs/rate-limit';
 import { readJsonBody } from '@/libs/request-body';
 
 export const runtime = 'nodejs';
@@ -16,7 +16,12 @@ const tokenSchema = z.object({
 }).strict();
 
 export async function POST(request) {
-  const body = await readJsonBody(request);
+  const clientIp = getTrustedClientIp(request);
+  if (!clientIp) {
+    return NextResponse.json({ error: 'Email verification is temporarily unavailable.' }, { status: 503 });
+  }
+
+  const body = await readJsonBody(request, 4 * 1024);
   if (!body.ok) {
     return NextResponse.json({ error: 'Invalid verification link.' }, { status: body.status });
   }
@@ -27,6 +32,7 @@ export async function POST(request) {
   }
 
   const limit = await consumeRateLimits(request, [
+    { name: 'verify-email-ip', identity: clientIp, windowSeconds: 900, limit: 15 },
     { name: 'verify-email', identity: hashAuthToken(parsed.data.token), windowSeconds: 900, limit: 5 },
   ]);
   if (!limit.ok) {
@@ -75,6 +81,7 @@ export async function POST(request) {
           emailVerifiedAt: new Date(),
           passwordHash,
         },
+        $inc: { sessionVersion: 1 },
       },
       { new: true, projection: { _id: 1 } },
     ).lean();

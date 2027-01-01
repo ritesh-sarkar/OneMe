@@ -11,6 +11,12 @@ import { Tabs } from "@/components/Tabs";
 import { useProfile } from "@/context/ProfileContext";
 import { useToast } from "@/context/ToastContext";
 import { copyToClipboard } from "@/libs/utils";
+import {
+  buildSignatureHtml,
+  getSignatureFields,
+  sanitizeSignatureUrl,
+  DEFAULT_SIGNATURE_AVATAR,
+} from "@/libs/signature-html";
 
 const TOOL_TABS = [
   {
@@ -38,62 +44,11 @@ export default function ToolsPage() {
       ? `${window.location.origin}/@${profile?.username || "ritesh"}`
       : `https://oneme.app/@${profile?.username || "ritesh"}`;
 
-  // Generate Email Signature HTML
-  const generateSignatureHtml = () => {
-    return `
-      <table
-        cellpadding="0"
-        cellspacing="0"
-        border="0"
-        style="font-family: Arial, sans-serif; font-size: 13px; color: #333333; line-height: 1.4;"
-      >
-        <tr>
-          <td style="padding-right: 16px; vertical-align: top;">
-            <img
-              src="${profile?.avatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=200"}"
-              alt="${profile?.name || "Profile avatar"}"
-              width="70"
-              height="70"
-              style="border-radius: 50%; display: block; object-fit: cover;"
-            />
-          </td>
+  const signatureFields = getSignatureFields(profile, profileUrl);
+  const safeAvatarUrl = sanitizeSignatureUrl(profile?.avatar, DEFAULT_SIGNATURE_AVATAR);
 
-          <td style="border-left: 2px solid #6366f1; padding-left: 16px; vertical-align: top;">
-            <div style="font-size: 16px; font-weight: bold; color: #111827;">
-              ${profile?.name || "Ritesh Sarkar"}
-            </div>
-
-            <div style="font-size: 13px; color: #6366f1; font-weight: 600; margin-top: 2px;">
-              ${profile?.title || "Full-Stack Developer"}
-            </div>
-
-            <div style="font-size: 12px; color: #6b7280; margin-top: 4px;">
-              📍 ${profile?.location || "Dhaka, Bangladesh"}
-            </div>
-
-            <div style="margin-top: 8px; font-size: 12px;">
-              <span style="color: #4b5563;">
-                ✉️ ${profile?.email || "ritesh@sarkar.dev"}
-              </span>
-              &nbsp;|&nbsp;
-              <span style="color: #4b5563;">
-                📞 ${profile?.phone || "+880 1712-345678"}
-              </span>
-            </div>
-
-            <div style="margin-top: 6px; font-size: 12px;">
-              <a
-                href="${profileUrl}"
-                style="color: #6366f1; text-decoration: none; font-weight: bold;"
-              >
-                ⚡ OneMe: ${profileUrl}
-              </a>
-            </div>
-          </td>
-        </tr>
-      </table>
-    `;
-  };
+  // Build Email Signature HTML strictly for clipboard export
+  const generateSignatureHtml = () => buildSignatureHtml(profile, profileUrl);
 
   const handleCopySignature = () => {
     const html = generateSignatureHtml();
@@ -282,10 +237,7 @@ export default function ToolsPage() {
                     "
                   >
                     <img
-                      src={
-                        profile?.avatar ||
-                        "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=200"
-                      }
+                      src={safeAvatarUrl}
                       alt={profile?.name || "Profile avatar"}
                       className="
                         h-14
@@ -581,14 +533,69 @@ export default function ToolsPage() {
                 To: client@company.com • Subject: Project Follow-up
               </div>
 
-              <div
-                dangerouslySetInnerHTML={{
-                  __html: generateSignatureHtml(),
-                }}
-                className="
-                  select-all
-                "
-              />
+              <div className="select-all">
+                <table
+                  cellPadding={0}
+                  cellSpacing={0}
+                  border={0}
+                  style={{
+                    fontFamily: "Arial, sans-serif",
+                    fontSize: "13px",
+                    color: "#333333",
+                    lineHeight: 1.4,
+                  }}
+                >
+                  <tbody>
+                    <tr>
+                      <td style={{ paddingRight: "16px", verticalAlign: "top" }}>
+                        <img
+                          src={signatureFields.avatar}
+                          alt={signatureFields.name}
+                          width={70}
+                          height={70}
+                          style={{
+                            borderRadius: "50%",
+                            display: "block",
+                            objectFit: "cover",
+                          }}
+                        />
+                      </td>
+                      <td style={{ borderLeft: "2px solid #6366f1", paddingLeft: "16px", verticalAlign: "top" }}>
+                        <div style={{ fontSize: "16px", fontWeight: "bold", color: "#111827" }}>
+                          {signatureFields.name}
+                        </div>
+                        <div style={{ fontSize: "13px", color: "#6366f1", fontWeight: 600, marginTop: "2px" }}>
+                          {signatureFields.title}
+                        </div>
+                        <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "4px" }}>
+                          📍 {signatureFields.location}
+                        </div>
+                        <div style={{ marginTop: "8px", fontSize: "12px" }}>
+                          <span style={{ color: "#4b5563" }}>
+                            ✉️ {signatureFields.email}
+                          </span>
+                          {"\u00A0|\u00A0"}
+                          <span style={{ color: "#4b5563" }}>
+                            📞 {signatureFields.phone}
+                          </span>
+                        </div>
+                        {signatureFields.pageUrl && (
+                          <div style={{ marginTop: "6px", fontSize: "12px" }}>
+                            <a
+                              href={signatureFields.pageUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{ color: "#6366f1", textDecoration: "none", fontWeight: "bold" }}
+                            >
+                              ⚡ OneMe: {signatureFields.pageUrl}
+                            </a>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             <Button

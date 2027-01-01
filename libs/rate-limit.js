@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 
 const rateLimitScript = `
 local blocked = 0
@@ -32,21 +33,76 @@ function hash(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
+const ALLOWED_PROXY_IP_HEADERS = new Set([
+  'x-forwarded-for',
+  'x-real-ip',
+  'cf-connecting-ip',
+  'true-client-ip',
+  'fly-client-ip',
+]);
+
+function normalizeIpCandidate(rawValue) {
+  if (typeof rawValue !== 'string') return null;
+  let candidate = rawValue.trim();
+  if (!candidate) return null;
+  // Normalize IPv4-mapped IPv6 addresses (e.g. ::ffff:203.0.113.8)
+  const mappedMatch = candidate.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (mappedMatch) {
+    candidate = mappedMatch[1];
+  }
+  return isIP(candidate) !== 0 ? candidate : null;
+}
+
+function parseTrustedProxyHops() {
+  const raw = process.env.TRUSTED_PROXY_HOPS;
+  if (raw === undefined || raw === '') return 1;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) return null;
+  return parsed;
+}
+
 export function getTrustedClientIp(request) {
   const headers = request?.headers;
   const getHeader = (name) =>
     typeof headers?.get === 'function' ? headers.get(name) : headers?.[name];
 
+  // Development/test environment: use first x-forwarded-for IP if valid, else loopback
   if (process.env.NODE_ENV !== 'production') {
-    return getHeader('x-forwarded-for')?.split(',')[0]?.trim() || '127.0.0.1';
+    const devForwarded = getHeader('x-forwarded-for')?.split(',')[0]?.trim();
+    return normalizeIpCandidate(devForwarded) || '127.0.0.1';
   }
 
+  // Vercel deployment: strictly trust Vercel's overwritten edge header
   if (process.env.VERCEL === '1') {
     const forwardedFor = getHeader('x-vercel-forwarded-for');
-    return forwardedFor?.split(',')[0]?.trim() || null;
+    if (typeof forwardedFor !== 'string') return null;
+    const first = forwardedFor.split(',')[0]?.trim();
+    return normalizeIpCandidate(first);
   }
 
-  return null;
+  // Self-hosted production: fail closed unless an operator explicitly configures
+  // which reverse-proxy header their trusted ingress overwrites or appends.
+  const configuredHeader = process.env.TRUSTED_PROXY_IP_HEADER?.trim().toLowerCase();
+  if (!configuredHeader || !ALLOWED_PROXY_IP_HEADERS.has(configuredHeader)) {
+    return null;
+  }
+
+  const headerValue = getHeader(configuredHeader);
+  if (typeof headerValue !== 'string' || !headerValue.trim()) return null;
+
+  if (configuredHeader === 'x-forwarded-for') {
+    const hops = parseTrustedProxyHops();
+    if (!hops) return null;
+    const parts = headerValue.split(',').map((part) => part.trim()).filter(Boolean);
+    // Select from the right so attacker-supplied leftmost entries cannot spoof the IP
+    const targetIndex = parts.length - hops;
+    if (targetIndex < 0) return null;
+    return normalizeIpCandidate(parts[targetIndex]);
+  }
+
+  // Single-value headers must not contain comma-delimited lists
+  if (headerValue.includes(',')) return null;
+  return normalizeIpCandidate(headerValue);
 }
 
 export async function consumeRateLimits(request, policies) {

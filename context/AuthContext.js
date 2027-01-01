@@ -104,9 +104,23 @@ export function AuthProvider({ children }) {
   };
 
   const logout = async () => {
+    const accountId = user?.id;
     try {
       await signOut({ redirect: false });
       setUser(null);
+      if (accountId && typeof window !== 'undefined') {
+        try {
+          const suffix = `_account_${accountId}`;
+          Object.keys(window.localStorage)
+            .filter((key) => key.startsWith('oneme_') && key.endsWith(suffix))
+            .forEach((key) => window.localStorage.removeItem(key));
+        } catch {
+          // Ignore storage access errors during logout cleanup.
+        }
+      }
+      if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_CACHES' });
+      }
       router.push('/login');
     } catch {
       toastError('Unable to end the session right now. Please try again.');

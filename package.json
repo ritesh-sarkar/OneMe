@@ -17,9 +17,9 @@
     "clsx": "^2.1.1",
     "framer-motion": "^13.1.1",
     "mailchecker": "^6.0.21",
-    "mongoose": "^9.9.4",
+    "mongoose": "9.14.2",
     "nanoid": "^6.0.1",
-    "next": "^16.4.3",
+    "next": "16.5.3",
     "next-auth": "^4.24.15",
     "nodemailer": "^7.0.13",
     "qrcode": "^1.5.4",
@@ -27,7 +27,7 @@
     "react-dom": "19.2.8",
     "react-icons": "^5.7.0",
     "recharts": "^3.10.1",
-    "sharp": "^0.35.5",
+    "sharp": "0.35.6",
     "source-map-js": "^1.2.2",
     "tailwind-merge": "^3.6.0",
     "zod": "^4.6.6"
@@ -35,7 +35,7 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
     "eslint": "^9",
-    "eslint-config-next": "^16.4.3",
+    "eslint-config-next": "16.5.3",
     "tailwindcss": "^4"
   }
 }

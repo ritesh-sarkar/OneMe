@@ -1,4 +1,4 @@
-const CACHE_NAME = 'oneme-shell-v1';
+const CACHE_NAME = 'oneme-shell-v2';
 const SHELL_ASSETS = [
   '/offline.html',
   '/logo.jpg',
@@ -6,6 +6,22 @@ const SHELL_ASSETS = [
   '/icon-512.png',
   '/apple-touch-icon.png',
 ];
+
+const EXCLUDED_PATH_PREFIXES = [
+  '/api/',
+  '/dashboard',
+  '/login',
+  '/signup',
+  '/forgot-password',
+  '/verify-email',
+  '/welcome',
+];
+
+function isExcludedPath(pathname) {
+  return EXCLUDED_PATH_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(prefix),
+  );
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -26,10 +42,22 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'CLEAR_CACHES') {
+    event.waitUntil(
+      caches.keys().then((keys) => Promise.all(
+        keys.filter((key) => key.startsWith('oneme-shell-'))
+          .map((key) => caches.delete(key)),
+      )),
+    );
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (isExcludedPath(url.pathname)) return;
 
   if (request.mode === 'navigate') {
     event.respondWith(

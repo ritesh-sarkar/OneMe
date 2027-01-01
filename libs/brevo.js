@@ -10,6 +10,10 @@ function escapeHtml(value) {
   })[character]);
 }
 
+function sanitizeHeaderValue(value) {
+  return String(value ?? '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim();
+}
+
 export function getEmailTransportMode(env = process.env) {
   const apiKey = env.BREVO_API_KEY;
   const smtpConfigured = Boolean(
@@ -65,11 +69,19 @@ export async function sendTransactionalEmail({ to, name, subject, actionUrl, act
       throw new Error('Transactional email SMTP port is invalid.');
     }
 
+    const cleanSenderEmail = sanitizeHeaderValue(senderEmail);
+    const cleanSenderName = sanitizeHeaderValue(senderName);
+    const cleanTo = sanitizeHeaderValue(to);
+    const cleanName = sanitizeHeaderValue(name);
+    const cleanSubject = sanitizeHeaderValue(subject);
+
     const transporter = nodemailer.createTransport({
       host: process.env.BREVO_SMTP_HOST,
       port,
       secure: port === 465,
       requireTLS: port === 587,
+      disableFileAccess: true,
+      disableUrlAccess: true,
       auth: {
         user: process.env.BREVO_SMTP_USER,
         pass: process.env.BREVO_SMTP_PASSWORD,
@@ -81,9 +93,9 @@ export async function sendTransactionalEmail({ to, name, subject, actionUrl, act
 
     try {
       await transporter.sendMail({
-        from: { name: senderName, address: senderEmail },
-        to: [{ name, address: to }],
-        subject,
+        from: { name: cleanSenderName, address: cleanSenderEmail },
+        to: [{ name: cleanName, address: cleanTo }],
+        subject: cleanSubject,
         html: htmlContent,
       });
     } catch (error) {

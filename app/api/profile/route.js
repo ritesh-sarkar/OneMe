@@ -16,9 +16,26 @@ async function getAccount() {
   return session.user;
 }
 
-export async function GET() {
+export async function GET(request) {
   const user = await getAccount();
   if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+
+  const clientIp = getTrustedClientIp(request);
+  if (!clientIp) {
+    return NextResponse.json({ error: 'Profile service is temporarily unavailable.' }, { status: 503 });
+  }
+  const limit = await consumeRateLimits(request, [
+    { name: 'profile-read-ip', identity: clientIp, windowSeconds: 60, limit: 120 },
+    { name: 'profile-read-user', identity: user.id, windowSeconds: 60, limit: 120 },
+  ]);
+  if (!limit.ok) {
+    return NextResponse.json(
+      { error: limit.unavailable ? 'Profile service is temporarily unavailable.' : 'Too many profile requests. Please wait and try again.' },
+      limit.unavailable
+        ? { status: 503 }
+        : { status: 429, headers: { 'Retry-After': String(limit.retryAfter) } },
+    );
+  }
 
   try {
     await connectToDatabase();
@@ -89,7 +106,7 @@ export async function PUT(request) {
       { $set: { data: parsed.data } },
       { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true },
     );
-    return NextResponse.json({ saved: true });
+    return NextResponse.json({ saved: true }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     console.error('Unable to save account profile data.', {
       error: error?.name || 'UnknownError',
