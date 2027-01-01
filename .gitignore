@@ -10,8 +10,13 @@
 !.yarn/releases
 !.yarn/versions
 
-#report files
+#custom folders
+/reports/
+/reports
 /report/
+/report
+/tests/
+/tests
 
 # testing
 /coverage
