@@ -12,11 +12,9 @@
 
 #custom folders
 /reports/
-/reports
 /report/
-/report
 /tests/
-/tests
+
 
 # testing
 /coverage
